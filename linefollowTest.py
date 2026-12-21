@@ -1,7 +1,7 @@
 from lib.mBot import *
 
 def onLineFollower(value):
-	print "status = ",value
+	print("status = ",value)
 	
 if __name__ == '__main__':
 	bot = mBot()

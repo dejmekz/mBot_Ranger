@@ -5,7 +5,6 @@ import sys,time
 import signal
 from time import ctime,sleep
 import glob,struct
-from multiprocessing import Process,Manager,Array
 import threading
 
 class mSerial():
@@ -57,11 +56,9 @@ class mHID():
         sleep(0)
         
     def start(self):
-        self.manager = Manager()
-        self.dict = self.manager.dict()
-        self.dict.device = hid.device()
-        self.dict.device.open(0x0416, 0xffff)
-        #self.dict.device.hid_set_nonblocking(self.device,1)
+        import hid  # cython-hidapi, only needed for the HID connection
+        self.device = hid.device()
+        self.device.open(0x0416, 0xffff)
         self.buffer = []
         self.bufferIndex = 0
     
@@ -73,19 +70,19 @@ class mHID():
         buf += [0, len(package)]
         for i in range(len(package)):
             buf += [package[i]]
-        n = self.dict.device.write(buf)
+        n = self.device.write(buf)
         sleep(0.01)
 
     def read(self):
         c = self.buffer[0]
         self.buffer = self.buffer[1:]
-        return unichr(c)
+        return chr(c)
         
     def isOpen(self):
         return True
         
     def inWaiting(self):
-        buf = self.dict.device.read(64)
+        buf = self.device.read(64)
         l = 0
         if len(buf)>0:
             l = buf[0]
@@ -95,13 +92,13 @@ class mHID():
         return len(self.buffer)
         
     def close(self):
-        self.dict.device.close()
+        self.device.close()
         
 class mBot():
     def __init__(self):
         signal.signal(signal.SIGINT, self.exit)
-        self.manager = Manager()
-        self.__selectors = self.manager.dict()
+        # Callbacks are only used by the reader thread, so a plain dict is enough.
+        self.__selectors = {}
         self.buffer = []
         self.bufferIndex = 0
         self.isParseStart = False
@@ -156,11 +153,11 @@ class mBot():
         self.doRGBLed(0x0,0x1,index,red,green,blue)
 
     def doMotor2(self,port,speed):
-        self.__writePackage(bytearray([0xff,0x55,0x06,0x60,0x02,0x0a,0x09]+self.short2bytes(speed)))
-        self.__writePackage(bytearray([0xff,0x55,0x06,0x60,0x02,0x0a,0x0a]+self.short2bytes(speed)))
+        self.__writePackage(bytearray([0xff,0x55,0x06,0x60,0x02,0x0a,0x09])+self.short2bytes(speed))
+        self.__writePackage(bytearray([0xff,0x55,0x06,0x60,0x02,0x0a,0x0a])+self.short2bytes(speed))
 
     def doMotor(self,port,speed):
-        self.__writePackage(bytearray([0xff,0x55,0x6,0x0,0x2,0xa,port]+self.short2bytes(speed)))
+        self.__writePackage(bytearray([0xff,0x55,0x6,0x0,0x2,0xa,port])+self.short2bytes(speed))
 
     def doMove(self,leftSpeed,rightSpeed):
         self.__writePackage(bytearray([0xff,0x55,0x7,0x0,0x2,0x5])+self.short2bytes(-leftSpeed)+self.short2bytes(rightSpeed))
@@ -169,13 +166,14 @@ class mBot():
         self.__writePackage(bytearray([0xff,0x55,0x6,0x0,0x2,0xb,port,slot,angle]))
     
     def doBuzzer(self,buzzer,time=0):
-        self.__writePackage(bytearray([0xff,0x55,0x7,0x0,0x2,0x22]+self.short2bytes(buzzer)+self.short2bytes(time)))
+        self.__writePackage(bytearray([0xff,0x55,0x7,0x0,0x2,0x22])+self.short2bytes(buzzer)+self.short2bytes(time))
 
     def doSevSegDisplay(self,port,display):
-        self.__writePackage(bytearray([0xff,0x55,0x8,0x0,0x2,0x9,port]+self.float2bytes(display)))
+        self.__writePackage(bytearray([0xff,0x55,0x8,0x0,0x2,0x9,port])+self.float2bytes(display))
         
     def doIROnBoard(self,message):
-        self.__writePackage(bytearray([0xff,0x55,len(message)+3,0x0,0x2,0xd,message]))
+        data = message.encode() if isinstance(message, str) else bytes(message)
+        self.__writePackage(bytearray([0xff,0x55,len(data)+3,0x0,0x2,0xd])+data)
         
     def requestLightOnBoard(self,extID,callback):
         self.requestLight(extID,8,callback)
@@ -242,10 +240,7 @@ class mBot():
     def readString(self, position):
         l = self.buffer[position]
         position+=1
-        s = ""
-        for i in Range(l):
-            s += self.buffer[position+i].charAt(0)
-        return s
+        return bytes(self.buffer[position:position+l]).decode('utf-8', 'replace')
     def readDouble(self, position):
         v = [self.buffer[position], self.buffer[position+1],self.buffer[position+2],self.buffer[position+3]]
         return struct.unpack('<f', struct.pack('4B', *v))[0]
@@ -257,8 +252,7 @@ class mBot():
         self.__selectors["callback_"+str(extID)] = callback
 
     def float2bytes(self,fval):
-        val = struct.pack("f",fval)
-        return [ord(val[0]),ord(val[1]),ord(val[2]),ord(val[3])]
+        return struct.pack("<f",fval)
 
     def short2bytes(self,sval):
         return sval.to_bytes(2, byteorder='little', signed=True)
